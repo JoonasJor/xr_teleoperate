@@ -109,6 +109,7 @@ if __name__ == '__main__':
     parser.add_argument('--sim', action = 'store_true', help = 'Enable isaac simulation mode')
     parser.add_argument('--ipc', action = 'store_true', help = 'Enable IPC server to handle input; otherwise enable sshkeyboard')
     # record mode and task info
+    parser.add_argument('--log-timing', action = 'store_true', help = 'Log achieved loop rate and IK solve time every 2 seconds')
     parser.add_argument('--log-pause-gesture', action = 'store_true', help = 'Log thumb-pinky distances of both hands, for tuning the pause gesture thresholds')
     parser.add_argument('--record', action = 'store_true', help = 'Enable data recording mode')
     parser.add_argument('--task-dir', type = str, default = './utils/data/', help = 'path to save data')
@@ -329,6 +330,7 @@ if __name__ == '__main__':
         pause_gesture_armed = True
         last_open_tele_data = None
         last_gesture_log = 0.0
+        timing_log_t, timing_frames, timing_ik = time.time(), 0, []
 
         # main loop. robot start to follow VR user's motion
         while not STOP:
@@ -442,6 +444,7 @@ if __name__ == '__main__':
             sol_q, sol_tauff  = arm_ik.solve_ik(tele_data.left_wrist_pose, tele_data.right_wrist_pose, current_lr_arm_q, current_lr_arm_dq)
             time_ik_end = time.time()
             logger_mp.debug(f"ik:\t{round(time_ik_end - time_ik_start, 6)}")
+            timing_ik.append(time_ik_end - time_ik_start)
             arm_ctrl.ctrl_dual_arm(sol_q, sol_tauff)
 
             # record data
@@ -599,6 +602,11 @@ if __name__ == '__main__':
             sleep_time = max(0, (1 / args.frequency) - time_elapsed)
             time.sleep(sleep_time)
             logger_mp.debug(f"main process sleep: {sleep_time}")
+            timing_frames += 1
+            if args.log_timing and time.time() - timing_log_t >= 2.0:
+                logger_mp.info(f"loop {timing_frames / (time.time() - timing_log_t):.1f} Hz (target {args.frequency}), "
+                               f"ik mean {1000 * np.mean(timing_ik):.1f} ms, max {1000 * np.max(timing_ik):.1f} ms")
+                timing_log_t, timing_frames, timing_ik = time.time(), 0, []
 
     except KeyboardInterrupt:
         logger_mp.info("⛔ KeyboardInterrupt, exiting program...")
