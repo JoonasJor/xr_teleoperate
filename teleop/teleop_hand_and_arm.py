@@ -59,7 +59,7 @@ HAND_SIZE_RANGE    = (0.08, 0.30)  # meters, valid wrist to middle fingertip dis
 
 # Synthetic closed hand keypoints (25 joints, wrist at origin), only the wrist and fingertips are used by the retargeting.
 CLOSED_HAND_POS = np.zeros((25, 3))
-for _joint, _pos in {4: (0.04, 0.03, 0.02), 9: (0.05, 0.035, 0.0), 14: (0.05, 0.01, 0.0),
+for _joint, _pos in {4: (0.045, 0.0225, 0.0), 9: (0.05, 0.035, 0.0), 14: (0.05, 0.01, 0.0),
                      19: (0.05, -0.012, 0.0), 24: (0.045, -0.03, 0.0)}.items():
     CLOSED_HAND_POS[_joint] = _pos
 CLOSE_HANDS_SECONDS = 1.5
@@ -452,7 +452,7 @@ if __name__ == '__main__':
             time_ik_end = time.time()
             logger_mp.debug(f"ik:\t{round(time_ik_end - time_ik_start, 6)}")
             timing_ik.append(time_ik_end - time_ik_start)
-            timing_track.append(np.max(np.abs(sol_q - current_lr_arm_q)))
+            timing_track.append(np.abs(sol_q - current_lr_arm_q))
             arm_ctrl.ctrl_dual_arm(sol_q, sol_tauff)
 
             # record data
@@ -614,7 +614,8 @@ if __name__ == '__main__':
             if args.log_timing and time.time() - timing_log_t >= 2.0:
                 logger_mp.info(f"loop {timing_frames / (time.time() - timing_log_t):.1f} Hz (target {args.frequency}), "
                                f"ik mean {1000 * np.mean(timing_ik):.1f} ms, max {1000 * np.max(timing_ik):.1f} ms, "
-                               f"arm target-vs-actual gap mean {np.mean(timing_track):.3f} rad, max {np.max(timing_track):.3f} rad")
+                               f"arm target-vs-actual gap max {np.max(timing_track):.3f} rad, "
+                               f"worst joint idx {int(np.argmax(np.mean(timing_track, axis=0)))} (per-joint mean {np.round(np.mean(timing_track, axis=0), 2).tolist()})")
                 timing_log_t, timing_frames, timing_ik, timing_track = time.time(), 0, [], []
 
     except KeyboardInterrupt:
