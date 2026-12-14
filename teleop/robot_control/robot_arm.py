@@ -87,7 +87,7 @@ class G1_29_ArmController:
         self._seg_duration = 1.0 / 30.0
         self.motion_mode = motion_mode
         self.simulation_mode = simulation_mode
-        self.kp_high = 200.0
+        self.kp_high = 300.0
         self.kd_high = 3.0
         self.kp_low = 80.0
         self.kd_low = 3.0

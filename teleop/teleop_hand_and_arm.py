@@ -57,6 +57,13 @@ PAUSE_TOUCH_DIST   = 0.025  # meters, counts as touching below this
 PAUSE_RELEASE_DIST = 0.040  # meters, stops counting as touching above this (hysteresis)
 HAND_SIZE_RANGE    = (0.08, 0.30)  # meters, valid wrist to middle fingertip distance
 
+# Synthetic closed hand keypoints (25 joints, wrist at origin), only the wrist and fingertips are used by the retargeting.
+CLOSED_HAND_POS = np.zeros((25, 3))
+for _joint, _pos in {4: (0.04, 0.03, 0.02), 9: (0.05, 0.035, 0.0), 14: (0.05, 0.01, 0.0),
+                     19: (0.05, -0.012, 0.0), 24: (0.045, -0.03, 0.0)}.items():
+    CLOSED_HAND_POS[_joint] = _pos
+CLOSE_HANDS_SECONDS = 1.5
+
 def on_press(key):
     global STOP, START, RECORD_TOGGLE
     if key == 'r':
@@ -330,7 +337,7 @@ if __name__ == '__main__':
         pause_gesture_armed = True
         last_open_tele_data = None
         last_gesture_log = 0.0
-        timing_log_t, timing_frames, timing_ik = time.time(), 0, []
+        timing_log_t, timing_frames, timing_ik, timing_track = time.time(), 0, [], []
 
         # main loop. robot start to follow VR user's motion
         while not STOP:
@@ -445,6 +452,7 @@ if __name__ == '__main__':
             time_ik_end = time.time()
             logger_mp.debug(f"ik:\t{round(time_ik_end - time_ik_start, 6)}")
             timing_ik.append(time_ik_end - time_ik_start)
+            timing_track.append(np.max(np.abs(sol_q - current_lr_arm_q)))
             arm_ctrl.ctrl_dual_arm(sol_q, sol_tauff)
 
             # record data
@@ -605,8 +613,9 @@ if __name__ == '__main__':
             timing_frames += 1
             if args.log_timing and time.time() - timing_log_t >= 2.0:
                 logger_mp.info(f"loop {timing_frames / (time.time() - timing_log_t):.1f} Hz (target {args.frequency}), "
-                               f"ik mean {1000 * np.mean(timing_ik):.1f} ms, max {1000 * np.max(timing_ik):.1f} ms")
-                timing_log_t, timing_frames, timing_ik = time.time(), 0, []
+                               f"ik mean {1000 * np.mean(timing_ik):.1f} ms, max {1000 * np.max(timing_ik):.1f} ms, "
+                               f"arm target-vs-actual gap mean {np.mean(timing_track):.3f} rad, max {np.max(timing_track):.3f} rad")
+                timing_log_t, timing_frames, timing_ik, timing_track = time.time(), 0, [], []
 
     except KeyboardInterrupt:
         logger_mp.info("⛔ KeyboardInterrupt, exiting program...")
@@ -614,6 +623,18 @@ if __name__ == '__main__':
         import traceback
         logger_mp.error(traceback.format_exc())
     finally:
+        try:
+            if args.ee in ("dex3", "inspire_ftp", "inspire_dfx") and args.input_mode == "hand":
+                logger_mp.info("Closing hands before releasing arm control...")
+                for hand_pos_array in (left_hand_pos_array, right_hand_pos_array):
+                    with hand_pos_array.get_lock():
+                        hand_pos_array[:] = CLOSED_HAND_POS.flatten()
+                with xr_motion_data_ready.get_lock():
+                    xr_motion_data_ready.value = True
+                time.sleep(CLOSE_HANDS_SECONDS)
+        except Exception as e:
+            logger_mp.error(f"Failed to close hands: {e}")
+
         try:
             arm_ctrl.ctrl_dual_arm_go_home()
         except Exception as e:
