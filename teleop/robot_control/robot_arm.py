@@ -86,7 +86,7 @@ class G1_29_ArmController:
         self._seg_t0 = time.time()
         self._seg_duration = 1.0 / 30.0
         # Target velocity sent as the damping reference so kd does not oppose the motion, 0 disables it.
-        self.dq_feedforward_limit = 5.0
+        self.dq_feedforward_limit = 0.0
         self.dq_feedforward_smoothing = 0.3  # weight of the newest velocity estimate, lower is smoother
         self._dq_feedforward = np.zeros(14)
         self.motion_mode = motion_mode
@@ -100,7 +100,7 @@ class G1_29_ArmController:
 
         self.all_motor_q = None
         self.set_arm_velocity_limit()
-        self.control_dt = 1.0 / 250.0
+        self.control_dt = 1.0 / 400.0
 
         if self.motion_mode:
             self.lowcmd_publisher = ChannelPublisher(kTopicLowCommand_Motion, hg_LowCmd)

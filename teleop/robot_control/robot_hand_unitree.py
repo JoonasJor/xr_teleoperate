@@ -197,6 +197,9 @@ class Dex3_1_Controller:
                     left_q_target  = self.hand_retargeting.left_retargeting.retarget(ref_left_value)[self.hand_retargeting.left_dex_retargeting_to_hardware]
                     right_q_target = self.hand_retargeting.right_retargeting.retarget(ref_right_value)[self.hand_retargeting.right_dex_retargeting_to_hardware]
 
+                left_q_target  = dex3_boost_grip(left_q_target, DEX3_CLOSED_LEFT_Q)
+                right_q_target = dex3_boost_grip(right_q_target, DEX3_CLOSED_RIGHT_Q)
+
                 if close_hands_in is not None and close_hands_in.value:
                     left_q_target, right_q_target = DEX3_CLOSED_LEFT_Q, DEX3_CLOSED_RIGHT_Q
 
@@ -219,6 +222,18 @@ class Dex3_1_Controller:
 # Order: thumb 0-2, middle 0-1, index 0-1. The right hand is the mirror of the left.
 DEX3_CLOSED_LEFT_Q  = np.array([0.0, 0.96, 1.60, -1.54, -1.72, -1.56, -1.73])
 DEX3_CLOSED_RIGHT_Q = -DEX3_CLOSED_LEFT_Q
+
+# Flexion targets are scaled up so a finger blocked by an object keeps a larger position error, which the
+# PD controller turns into a stronger grip. Results are limited to the fully closed pose.
+DEX3_GRIP_SCALE = 1.5
+
+def dex3_boost_grip(q_target, closed_q):
+    boosted = np.array(q_target, dtype=float)
+    # index 0 is the thumb rotation joint and is not a flexion joint
+    closing = np.sign(boosted[1:]) == np.sign(closed_q[1:])
+    scaled = np.sign(boosted[1:]) * np.minimum(np.abs(boosted[1:]) * DEX3_GRIP_SCALE, np.abs(closed_q[1:]))
+    boosted[1:] = np.where(closing, scaled, boosted[1:])
+    return boosted
 
 class Dex3_1_Left_JointIndex(IntEnum):
     kLeftHandThumb0 = 0
