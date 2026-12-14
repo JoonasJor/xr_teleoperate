@@ -86,7 +86,9 @@ class G1_29_ArmController:
         self._seg_t0 = time.time()
         self._seg_duration = 1.0 / 30.0
         # Target velocity sent as the damping reference so kd does not oppose the motion, 0 disables it.
-        self.dq_feedforward_limit = 10.0
+        self.dq_feedforward_limit = 5.0
+        self.dq_feedforward_smoothing = 0.3  # weight of the newest velocity estimate, lower is smoother
+        self._dq_feedforward = np.zeros(14)
         self.motion_mode = motion_mode
         self.simulation_mode = simulation_mode
         self.kp_high = 300.0
@@ -221,6 +223,10 @@ class G1_29_ArmController:
             self._seg_t0 = now
             self.q_target = q_target
             self.tauff_target = tauff_target
+            # Differentiating noisy targets amplifies noise, so smooth the estimate and drop implausibly fast jumps.
+            raw_dq = (q_target - self._seg_start_q) / self._seg_duration
+            raw_dq = np.where(np.abs(raw_dq) > self.dq_feedforward_limit, 0.0, raw_dq)
+            self._dq_feedforward += self.dq_feedforward_smoothing * (raw_dq - self._dq_feedforward)
 
     def _interpolated_q_target(self, now):
         '''Linearly interpolate from the previous segment start to the latest target. Call with ctrl_lock held.'''
@@ -231,8 +237,7 @@ class G1_29_ArmController:
         '''Velocity of the current interpolation segment, zero once it is finished. Call with ctrl_lock held.'''
         if self.dq_feedforward_limit <= 0.0 or now - self._seg_t0 >= self._seg_duration:
             return np.zeros(14)
-        dq = (self.q_target - self._seg_start_q) / self._seg_duration
-        return np.clip(dq, -self.dq_feedforward_limit, self.dq_feedforward_limit)
+        return self._dq_feedforward.copy()
 
     def get_mode_machine(self):
         '''Return current dds mode machine.'''
