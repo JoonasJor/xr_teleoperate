@@ -22,6 +22,7 @@ from teleop.robot_control.robot_arm_ik import G1_29_ArmIK, G1_23_ArmIK, H1_2_Arm
 from teleimager.client import TeleImageClient
 from teleop.utils.episode_writer import EpisodeWriter
 from teleop.utils.ipc import IPC_Server
+from teleop.utils.hand_tracking_guard import HandTrackingGuard
 from teleop.utils.motion_switcher import MotionSwitcher, LocoClientWrapper
 from sshkeyboard import listen_keyboard, stop_listening
 
@@ -339,6 +340,7 @@ if __name__ == '__main__':
         pause_gesture_armed = True
         last_open_tele_data = None
         last_gesture_log = 0.0
+        tracking_guards = {side: HandTrackingGuard(side, hand_size_range=HAND_SIZE_RANGE) for side in ('left', 'right')}
         timing_log_t, timing_frames, timing_ik, timing_track = time.time(), 0, [], []
 
         # main loop. robot start to follow VR user's motion
@@ -374,6 +376,11 @@ if __name__ == '__main__':
             # get xr's tele data
             tele_data = tv_wrapper.get_tele_data()
             if args.input_mode == "hand":
+                # hold each hand's last trustworthy pose while its tracking is lost or jumps
+                for side, guard in tracking_guards.items():
+                    wrist, hand_pos = guard.update(getattr(tele_data, f"{side}_wrist_pose"), getattr(tele_data, f"{side}_hand_pos"))
+                    setattr(tele_data, f"{side}_wrist_pose", wrist)
+                    setattr(tele_data, f"{side}_hand_pos", hand_pos)
                 left_d  = thumb_pinky_distance(tele_data.left_hand_pos)
                 right_d = thumb_pinky_distance(tele_data.right_hand_pos)
                 left_touching  = left_d  is not None and left_d  < (PAUSE_RELEASE_DIST if left_touching  else PAUSE_TOUCH_DIST)
