@@ -39,8 +39,11 @@ class LocoClientWrapper:
     def Enter_Damp_Mode(self):
         self.client.Damp()
     
-    def Move(self, vx, vy, vyaw):
-        self.client.Move(vx, vy, vyaw, continous_move=False)
+    def Move(self, vx, vy, vyaw, duration=None):
+        if duration is None:
+            self.client.Move(vx, vy, vyaw, continous_move=False)
+        else:
+            self.client.SetVelocity(vx, vy, vyaw, duration)
 
 if __name__ == '__main__':
     ChannelFactoryInitialize(1) # 0 for real robot, 1 for simulation

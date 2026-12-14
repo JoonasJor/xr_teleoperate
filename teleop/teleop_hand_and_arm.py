@@ -53,6 +53,8 @@ RECORD_TOGGLE  = False  # Toggle recording state
 def on_press(key):
     global STOP, START, RECORD_TOGGLE
     if key == 'r':
+        logger_mp.info("Received start signal. The program will start in 10 seconds.")
+        time.sleep(10.0)
         START = True
     elif key == 'q':
         START = False
@@ -122,9 +124,20 @@ if __name__ == '__main__':
             listen_keyboard_thread.start()
 
         # image client
-        camera_config, from_server = TeleImageClient.scan(args.img_server_ip)
+        # the image server is optional when no images are needed (pass-through display and no recording)
+        images_needed = args.display_mode != 'pass-through' or args.record
+        try:
+            camera_config, from_server = TeleImageClient.scan(args.img_server_ip)
+        except Exception as e:
+            camera_config, from_server = None, False
+            logger_mp.warning(f"Image server scan failed: {e}")
         if not from_server:
-            raise RuntimeError("Image server is unreachable; cached camera configuration is not accepted.")
+            if images_needed:
+                raise RuntimeError("Image server is unreachable; cached camera configuration is not accepted.")
+            logger_mp.warning("Image server is unreachable, continuing without images.")
+            no_cam = {'enable_zmq': False, 'enable_webrtc': False, 'binocular': False,
+                      'image_shape': [480, 640], 'webrtc_port': 0}
+            camera_config = {name: dict(no_cam) for name in ('head_camera', 'left_wrist_camera', 'right_wrist_camera')}
         logger_mp.debug(f"Camera config: {camera_config}")
         xr_need_local_img = not (args.display_mode == 'pass-through' or camera_config['head_camera']['enable_webrtc'])
         for topic, config in camera_config.items():
@@ -360,10 +373,13 @@ if __name__ == '__main__':
                 # command robot to enter damping mode. soft emergency stop function
                 if tele_data.left_ctrl_thumbstick and tele_data.right_ctrl_thumbstick:
                     loco_wrapper.Damp()
-                # https://github.com/unitreerobotics/xr_teleoperate/issues/135, control, limit velocity to within 0.3
-                loco_wrapper.Move(-tele_data.left_ctrl_thumbstickValue[1] * 0.3,
-                                  -tele_data.left_ctrl_thumbstickValue[0] * 0.3,
-                                  -tele_data.right_ctrl_thumbstickValue[0]* 0.3)
+                # control, scale velocity and apply deadzone
+                lx, ly, rx = (tele_data.left_ctrl_thumbstickValue[1], tele_data.left_ctrl_thumbstickValue[0],
+                              tele_data.right_ctrl_thumbstickValue[0])
+                vx   = -lx * 0.45 if abs(lx) > 0.5 else 0.0
+                vy   = -ly * 0.45 if abs(ly) > 0.5 else 0.0
+                vyaw = -rx * 0.65 if abs(rx) > 0.5 else 0.0
+                loco_wrapper.Move(vx, vy, vyaw, duration=1.0 / args.frequency * 4)
 
             # get current robot state data.
             current_lr_arm_q  = arm_ctrl.get_current_dual_arm_q()
