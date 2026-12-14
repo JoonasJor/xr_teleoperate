@@ -215,9 +215,9 @@ class Dex3_1_Controller:
         finally:
             logger_mp.info("Dex3_1_Controller has been closed.")
 
-# Half-curled fingers with a straight thumb, the thumb tip ends up between the index and middle fingertips.
+# Closed fist pose, averaged from both hands posed by hand with teleop/utils/dex3_pose_tool.py.
 # Order: thumb 0-2, middle 0-1, index 0-1. The right hand is the mirror of the left.
-DEX3_CLOSED_LEFT_Q  = np.array([0.0, 0.92, 0.0, -0.79, -0.87, -0.79, -0.87])
+DEX3_CLOSED_LEFT_Q  = np.array([0.0, 0.96, 1.60, -1.54, -1.72, -1.56, -1.73])
 DEX3_CLOSED_RIGHT_Q = -DEX3_CLOSED_LEFT_Q
 
 class Dex3_1_Left_JointIndex(IntEnum):
