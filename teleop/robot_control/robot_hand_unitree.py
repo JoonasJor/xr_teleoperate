@@ -146,7 +146,7 @@ class Dex3_1_Controller:
         q = 0.0
         dq = 0.0
         tau = 0.0
-        kp = 1.5
+        kp = 3.0
         kd = 0.2
 
         # initialize dex3-1's left hand cmd msg
@@ -225,7 +225,7 @@ DEX3_CLOSED_RIGHT_Q = -DEX3_CLOSED_LEFT_Q
 
 # Flexion targets are scaled up so a finger blocked by an object keeps a larger position error, which the
 # PD controller turns into a stronger grip. Results are limited to the fully closed pose.
-DEX3_GRIP_SCALE = 1.5
+DEX3_GRIP_SCALE = 1.1
 
 def dex3_boost_grip(q_target, closed_q):
     boosted = np.array(q_target, dtype=float)
