@@ -59,7 +59,7 @@ HAND_SIZE_RANGE    = (0.08, 0.30)  # meters, valid wrist to middle fingertip dis
 
 # Synthetic closed hand keypoints (25 joints, wrist at origin), only the wrist and fingertips are used by the retargeting.
 CLOSED_HAND_POS = np.zeros((25, 3))
-for _joint, _pos in {4: (0.045, 0.0225, 0.0), 9: (0.05, 0.035, 0.0), 14: (0.05, 0.01, 0.0),
+for _joint, _pos in {4: (0.04, 0.03, 0.02), 9: (0.05, 0.035, 0.0), 14: (0.05, 0.01, 0.0),
                      19: (0.05, -0.012, 0.0), 24: (0.045, -0.03, 0.0)}.items():
     CLOSED_HAND_POS[_joint] = _pos
 CLOSE_HANDS_SECONDS = 1.5
@@ -242,8 +242,10 @@ if __name__ == '__main__':
             dual_hand_data_lock = Lock()
             dual_hand_state_array = Array('d', 14, lock = False)   # [output] current left, right hand state(14) data.
             dual_hand_action_array = Array('d', 14, lock = False)  # [output] current left, right hand action(14) data.
+            close_hands = Value('b', False, lock=True)             # [input] command both hands to the closed pose
             hand_ctrl = Dex3_1_Controller(left_hand_pos_array, right_hand_pos_array, dual_hand_data_lock, 
-                                          dual_hand_state_array, dual_hand_action_array, simulation_mode=args.sim, xr_motion_data_ready_in=xr_motion_data_ready)
+                                          dual_hand_state_array, dual_hand_action_array, simulation_mode=args.sim, xr_motion_data_ready_in=xr_motion_data_ready,
+                                          close_hands_in=close_hands)
         elif args.ee == "dex1":
             from teleop.robot_control.robot_hand_unitree import Dex1_1_Gripper_Controller
             left_gripper_value = Value('d', 0.0, lock=True)        # [input]
@@ -627,11 +629,14 @@ if __name__ == '__main__':
         try:
             if args.ee in ("dex3", "inspire_ftp", "inspire_dfx") and args.input_mode == "hand":
                 logger_mp.info("Closing hands before releasing arm control...")
-                for hand_pos_array in (left_hand_pos_array, right_hand_pos_array):
-                    with hand_pos_array.get_lock():
-                        hand_pos_array[:] = CLOSED_HAND_POS.flatten()
-                with xr_motion_data_ready.get_lock():
-                    xr_motion_data_ready.value = True
+                if args.ee == "dex3":
+                    close_hands.value = True
+                else:
+                    for hand_pos_array in (left_hand_pos_array, right_hand_pos_array):
+                        with hand_pos_array.get_lock():
+                            hand_pos_array[:] = CLOSED_HAND_POS.flatten()
+                    with xr_motion_data_ready.get_lock():
+                        xr_motion_data_ready.value = True
                 time.sleep(CLOSE_HANDS_SECONDS)
         except Exception as e:
             logger_mp.error(f"Failed to close hands: {e}")

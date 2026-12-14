@@ -33,7 +33,7 @@ kTopicDex3RightState = "rt/dex3/right/state"
 
 class Dex3_1_Controller:
     def __init__(self, left_hand_array_in, right_hand_array_in, dual_hand_data_lock = None, dual_hand_state_array_out = None,
-                       dual_hand_action_array_out = None, fps = 100.0, Unit_Test = False, simulation_mode = False, xr_motion_data_ready_in = None):
+                       dual_hand_action_array_out = None, fps = 100.0, Unit_Test = False, simulation_mode = False, xr_motion_data_ready_in = None, close_hands_in = None):
         """
         [note] A *_array type parameter requires using a multiprocessing Array, because it needs to be passed to the internal child process
 
@@ -52,6 +52,8 @@ class Dex3_1_Controller:
         Unit_Test: Whether to enable unit testing
 
         simulation_mode: Whether to use simulation mode (default is False, which means using real robot)
+
+        close_hands_in: [input] Optional shared flag, when set both hands are commanded to a preset closed pose
         """
         logger_mp.info("Initialize Dex3_1_Controller...")
 
@@ -91,7 +93,7 @@ class Dex3_1_Controller:
         logger_mp.info("[Dex3_1_Controller] Subscribe dds ok.")
 
         hand_control_process = Process(target=self.control_process, args=(left_hand_array_in, right_hand_array_in,  self.left_hand_state_array, self.right_hand_state_array,
-                                                                          dual_hand_data_lock, dual_hand_state_array_out, dual_hand_action_array_out, xr_motion_data_ready_in))
+                                                                          dual_hand_data_lock, dual_hand_state_array_out, dual_hand_action_array_out, xr_motion_data_ready_in, close_hands_in))
         hand_control_process.daemon = True
         hand_control_process.start()
 
@@ -135,7 +137,7 @@ class Dex3_1_Controller:
         # logger_mp.debug("hand ctrl publish ok.")
     
     def control_process(self, left_hand_array_in, right_hand_array_in, left_hand_state_array, right_hand_state_array,
-                              dual_hand_data_lock = None, dual_hand_state_array_out = None, dual_hand_action_array_out = None, xr_motion_data_ready_in = None):
+                              dual_hand_data_lock = None, dual_hand_state_array_out = None, dual_hand_action_array_out = None, xr_motion_data_ready_in = None, close_hands_in = None):
         self.running = True
 
         left_q_target  = np.full(Dex3_Num_Motors, 0)
@@ -195,6 +197,9 @@ class Dex3_1_Controller:
                     left_q_target  = self.hand_retargeting.left_retargeting.retarget(ref_left_value)[self.hand_retargeting.left_dex_retargeting_to_hardware]
                     right_q_target = self.hand_retargeting.right_retargeting.retarget(ref_right_value)[self.hand_retargeting.right_dex_retargeting_to_hardware]
 
+                if close_hands_in is not None and close_hands_in.value:
+                    left_q_target, right_q_target = DEX3_CLOSED_LEFT_Q, DEX3_CLOSED_RIGHT_Q
+
                 # get dual hand action
                 action_data = np.concatenate((left_q_target, right_q_target))    
                 if dual_hand_state_array_out and dual_hand_action_array_out:
@@ -209,6 +214,11 @@ class Dex3_1_Controller:
                 time.sleep(sleep_time)
         finally:
             logger_mp.info("Dex3_1_Controller has been closed.")
+
+# Half-curled fingers with a straight thumb, the thumb tip ends up between the index and middle fingertips.
+# Order: thumb 0-2, middle 0-1, index 0-1. The right hand is the mirror of the left.
+DEX3_CLOSED_LEFT_Q  = np.array([0.0, 0.92, 0.0, -0.79, -0.87, -0.79, -0.87])
+DEX3_CLOSED_RIGHT_Q = -DEX3_CLOSED_LEFT_Q
 
 class Dex3_1_Left_JointIndex(IntEnum):
     kLeftHandThumb0 = 0
