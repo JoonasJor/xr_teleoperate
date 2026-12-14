@@ -50,6 +50,12 @@ RECORD_TOGGLE  = False  # Toggle recording state
 #  ==> manual: when READY is True, set RECORD_TOGGLE=True to transition.
 #  --> auto  : Auto-transition after saving data.
 
+# pause gesture: thumb tip touching pinky tip on both hands, held for PAUSE_HOLD_SECONDS
+PAUSE_HOLD_SECONDS = 2.0
+PAUSE_TOUCH_DIST   = 0.025  # meters, counts as touching below this
+PAUSE_RELEASE_DIST = 0.040  # meters, stops counting as touching above this (hysteresis)
+HAND_SIZE_RANGE    = (0.08, 0.30)  # meters, valid wrist to middle fingertip distance
+
 def on_press(key):
     global STOP, START, RECORD_TOGGLE
     if key == 'r':
@@ -63,6 +69,17 @@ def on_press(key):
         RECORD_TOGGLE = True
     else:
         logger_mp.warning(f"[on_press] {key} was pressed, but no action is defined for this key.")
+
+def thumb_pinky_distance(hand_pos):
+    """Distance in meters between thumb tip and pinky tip, or None if the hand data is not trustworthy."""
+    pos = np.asarray(hand_pos) if hand_pos is not None else None
+    if pos is None or pos.shape != (25, 3):
+        return None
+    # lost tracking yields zeroed or degenerate joints, so require a plausible hand size (wrist to middle fingertip)
+    hand_size = np.linalg.norm(pos[14] - pos[0])
+    if not HAND_SIZE_RANGE[0] <= hand_size <= HAND_SIZE_RANGE[1]:
+        return None
+    return float(np.linalg.norm(pos[4] - pos[24]))
 
 def get_state() -> dict:
     """Return current heartbeat state"""
@@ -91,6 +108,7 @@ if __name__ == '__main__':
     parser.add_argument('--sim', action = 'store_true', help = 'Enable isaac simulation mode')
     parser.add_argument('--ipc', action = 'store_true', help = 'Enable IPC server to handle input; otherwise enable sshkeyboard')
     # record mode and task info
+    parser.add_argument('--log-pause-gesture', action = 'store_true', help = 'Log thumb-pinky distances of both hands, for tuning the pause gesture thresholds')
     parser.add_argument('--record', action = 'store_true', help = 'Enable data recording mode')
     parser.add_argument('--task-dir', type = str, default = './utils/data/', help = 'path to save data')
     parser.add_argument('--task-name', type = str, default = 'pick cube', help = 'task file name for recording')
@@ -303,6 +321,14 @@ if __name__ == '__main__':
         left_wrist_img = None
         right_wrist_img = None
 
+        # pause toggle via pause gesture. While paused, the last command is held.
+        paused = False
+        left_touching = right_touching = False
+        gesture_since = None
+        pause_gesture_armed = True
+        last_open_tele_data = None
+        last_gesture_log = 0.0
+
         # main loop. robot start to follow VR user's motion
         while not STOP:
             start_time = time.time()
@@ -335,6 +361,31 @@ if __name__ == '__main__':
 
             # get xr's tele data
             tele_data = tv_wrapper.get_tele_data()
+            if args.input_mode == "hand":
+                left_d  = thumb_pinky_distance(tele_data.left_hand_pos)
+                right_d = thumb_pinky_distance(tele_data.right_hand_pos)
+                left_touching  = left_d  is not None and left_d  < (PAUSE_RELEASE_DIST if left_touching  else PAUSE_TOUCH_DIST)
+                right_touching = right_d is not None and right_d < (PAUSE_RELEASE_DIST if right_touching else PAUSE_TOUCH_DIST)
+                if args.log_pause_gesture and time.time() - last_gesture_log > 0.5:
+                    last_gesture_log = time.time()
+                    fmt = lambda d: "n/a" if d is None else f"{d * 100:.1f}cm"
+                    logger_mp.info(f"[pause gesture] thumb-pinky distance L={fmt(left_d)} R={fmt(right_d)}")
+                both_touching = left_touching and right_touching
+                if not both_touching:
+                    gesture_since = None
+                    pause_gesture_armed = True
+                    if not paused:
+                        last_open_tele_data = tele_data
+                elif pause_gesture_armed:
+                    if gesture_since is None:
+                        gesture_since = time.time()
+                    elif time.time() - gesture_since >= PAUSE_HOLD_SECONDS and (paused or last_open_tele_data is not None):
+                        paused = not paused
+                        pause_gesture_armed = False
+                        logger_mp.info("⏸️  Teleoperation paused, holding last command." if paused else "▶️  Teleoperation resumed.")
+                # while paused, keep commanding the last data from before the gesture
+                if paused:
+                    tele_data = last_open_tele_data
             if args.ee in ("dex3", "inspire_ftp", "inspire_dfx", "brainco")  and args.input_mode == "hand":
                 with left_hand_pos_array.get_lock():
                     left_hand_pos_array[:] = tele_data.left_hand_pos.flatten()

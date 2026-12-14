@@ -189,6 +189,17 @@ build  cert.pem  key.pem  LICENSE  pyproject.toml  README.md  rootCA.key  rootCA
 (tv) unitree@Host:~/xr_teleoperate/teleop/televuer$ source ~/.bashrc
 ```
 
+```bash
+# Install the Python dependencies used by the IK solver, visualization and keyboard input
+(tv) unitree@Host:~/xr_teleoperate$ pip install -r requirements.txt
+
+# Install dex-retargeting submodule (required by all dexterous hand end effectors)
+# On aarch64 (e.g., Jetson) there is no prebuilt nlopt wheel on PyPI, so install it from conda-forge first
+(tv) unitree@Host:~/xr_teleoperate$ conda install -c conda-forge "nlopt>=2.6.1,<2.8.0"
+(tv) unitree@Host:~/xr_teleoperate$ cd teleop/robot_control/dex-retargeting
+(tv) unitree@Host:~/xr_teleoperate/teleop/robot_control/dex-retargeting$ pip install -e .
+```
+
 
 
 ## 1.2 🕹️ unitree_sdk2_python

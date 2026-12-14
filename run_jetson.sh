@@ -9,8 +9,8 @@ export OMP_NUM_THREADS=1
 DEFAULT_ARGS=(
 	--input-mode=hand
 	--arm=G1_29
-	--ee=inspire_ftp
-	--network-interface=eth0
+	--ee=dex3
+	--network-interface=enP8p1s0
 	--motion
 	--display-mode=pass-through
 	--headless
@@ -24,8 +24,6 @@ fi
 # shellcheck source=/dev/null
 source "${CONDA_SH}"
 conda activate "${ENV_NAME}"
-
-jetson_clocks
 
 cd "${SCRIPT_DIR}/teleop/"
 exec python teleop_hand_and_arm.py "${DEFAULT_ARGS[@]}" "$@"
