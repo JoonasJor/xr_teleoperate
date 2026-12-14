@@ -81,6 +81,10 @@ class G1_29_ArmController:
         logger_mp.info("Initialize G1_29_ArmController...")
         self.q_target = np.zeros(14)
         self.tauff_target = np.zeros(14)
+        # Targets arrive at the teleop rate but are sent at control_dt, so interpolate between them.
+        self._seg_start_q = np.zeros(14)
+        self._seg_t0 = time.time()
+        self._seg_duration = 1.0 / 30.0
         self.motion_mode = motion_mode
         self.simulation_mode = simulation_mode
         self.kp_high = 200.0
@@ -179,7 +183,7 @@ class G1_29_ArmController:
             start_time = time.time()
 
             with self.ctrl_lock:
-                arm_q_target     = self.q_target
+                arm_q_target     = self._interpolated_q_target(time.time())
                 arm_tauff_target = self.tauff_target
 
             if self.simulation_mode:
@@ -205,8 +209,19 @@ class G1_29_ArmController:
     def ctrl_dual_arm(self, q_target, tauff_target):
         '''Set control target values q & tau of the left and right arm motors.'''
         with self.ctrl_lock:
+            now = time.time()
+            # Start the next segment from the current interpolated value to avoid jumps.
+            self._seg_start_q = self._interpolated_q_target(now)
+            interval = now - self._seg_t0
+            self._seg_duration = float(np.clip(interval, 1.0 / 60.0, 1.0 / 15.0))
+            self._seg_t0 = now
             self.q_target = q_target
             self.tauff_target = tauff_target
+
+    def _interpolated_q_target(self, now):
+        '''Linearly interpolate from the previous segment start to the latest target. Call with ctrl_lock held.'''
+        alpha = min((now - self._seg_t0) / self._seg_duration, 1.0)
+        return self._seg_start_q + alpha * (self.q_target - self._seg_start_q)
 
     def get_mode_machine(self):
         '''Return current dds mode machine.'''
