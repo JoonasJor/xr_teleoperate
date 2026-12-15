@@ -151,6 +151,10 @@ class G1_29_ArmController:
             self.msg.motor_cmd[id].q  = self.all_motor_q[id]
         logger_mp.info("Lock OK!")
 
+        # Hold the current arm pose until the first target arrives, otherwise the arms are driven to zero immediately.
+        self.q_target = self.get_current_dual_arm_q()
+        self._seg_start_q = self.q_target.copy()
+
         # initialize publish thread
         self.publish_thread = threading.Thread(target=self._ctrl_motor_state)
         self.ctrl_lock = threading.Lock()
@@ -313,6 +317,27 @@ class G1_29_ArmController:
         ]
         return motor_index.value in wrist_motors
 
+def ctrl_dual_arm_go_zero_via_sides(arm_ctrl, clearance = 0.2, clearance_duration = 0.5, duration = 1.0, rate = 50.0):
+    '''
+    Move both G1_29 arms to the zero pose without catching the thighs. The arms are assumed to be hanging by the body,
+    so they are first moved outward by raising the shoulder roll, and only then driven to zero. Targets are ramped
+    linearly because the controller only clips by velocity.
+
+    clearance: outward shoulder roll offset in rad. Positive roll is outward for the left arm, negative for the right.
+    '''
+    def ramp(start_q, end_q, seconds):
+        steps = max(int(seconds * rate), 1)
+        for i in range(1, steps + 1):
+            arm_ctrl.ctrl_dual_arm(start_q + (end_q - start_q) * i / steps, np.zeros(14))
+            time.sleep(1.0 / rate)
+
+    start_q = arm_ctrl.get_current_dual_arm_q()
+    side_q = start_q.copy()
+    side_q[1] += clearance
+    side_q[8] -= clearance
+    ramp(start_q, side_q, clearance_duration)
+    ramp(side_q, np.zeros(14), duration)
+
 class G1_29_JointArmIndex(IntEnum):
     # Left arm
     kLeftShoulderPitch = 15
@@ -456,6 +481,9 @@ class G1_29_Arm_Internal_Dex1_Controller:
         self.all_motor_q = self.get_current_motor_q()
 
         self._configure_motor_commands()
+
+        # Hold the current arm pose until the first target arrives, otherwise the arms are driven to zero immediately.
+        self.q_target = self.get_current_dual_arm_q()
 
         self.publish_thread = threading.Thread(target=self._ctrl_motor_state)
         self.publish_thread.daemon = True

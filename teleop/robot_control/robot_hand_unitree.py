@@ -33,7 +33,7 @@ kTopicDex3RightState = "rt/dex3/right/state"
 
 class Dex3_1_Controller:
     def __init__(self, left_hand_array_in, right_hand_array_in, dual_hand_data_lock = None, dual_hand_state_array_out = None,
-                       dual_hand_action_array_out = None, fps = 100.0, Unit_Test = False, simulation_mode = False, xr_motion_data_ready_in = None, close_hands_in = None):
+                       dual_hand_action_array_out = None, fps = 100.0, Unit_Test = False, simulation_mode = False, xr_motion_data_ready_in = None, close_hands_in = None, closure_in = None):
         """
         [note] A *_array type parameter requires using a multiprocessing Array, because it needs to be passed to the internal child process
 
@@ -54,6 +54,9 @@ class Dex3_1_Controller:
         simulation_mode: Whether to use simulation mode (default is False, which means using real robot)
 
         close_hands_in: [input] Optional shared flag, when set both hands are commanded to a preset closed pose
+
+        closure_in: [input] Optional shared Array('d', 2) with the desired left and right closure, 0.0 is fully open and 1.0 is fully closed.
+                    When given, the hands follow it instead of retargeted hand keypoints, with effort limiting and winding temperature derating.
         """
         logger_mp.info("Initialize Dex3_1_Controller...")
 
@@ -79,6 +82,9 @@ class Dex3_1_Controller:
         # Shared Arrays for hand states
         self.left_hand_state_array  = Array('d', Dex3_Num_Motors, lock=True)  
         self.right_hand_state_array = Array('d', Dex3_Num_Motors, lock=True)
+        # Winding temperatures (deg C) used for derating
+        self.left_hand_temp_array  = Array('d', Dex3_Num_Motors, lock=True)
+        self.right_hand_temp_array = Array('d', Dex3_Num_Motors, lock=True)
 
         # initialize subscribe thread
         self.subscribe_state_thread = threading.Thread(target=self._subscribe_hand_state)
@@ -93,7 +99,8 @@ class Dex3_1_Controller:
         logger_mp.info("[Dex3_1_Controller] Subscribe dds ok.")
 
         hand_control_process = Process(target=self.control_process, args=(left_hand_array_in, right_hand_array_in,  self.left_hand_state_array, self.right_hand_state_array,
-                                                                          dual_hand_data_lock, dual_hand_state_array_out, dual_hand_action_array_out, xr_motion_data_ready_in, close_hands_in))
+                                                                          dual_hand_data_lock, dual_hand_state_array_out, dual_hand_action_array_out, xr_motion_data_ready_in, close_hands_in,
+                                                                          closure_in, self.left_hand_temp_array, self.right_hand_temp_array))
         hand_control_process.daemon = True
         hand_control_process.start()
 
@@ -107,9 +114,11 @@ class Dex3_1_Controller:
                 # Update left hand state
                 for idx, id in enumerate(Dex3_1_Left_JointIndex):
                     self.left_hand_state_array[idx] = left_hand_msg.motor_state[id].q
+                    self.left_hand_temp_array[idx] = left_hand_msg.motor_state[id].temperature[1]
                 # Update right hand state
                 for idx, id in enumerate(Dex3_1_Right_JointIndex):
                     self.right_hand_state_array[idx] = right_hand_msg.motor_state[id].q
+                    self.right_hand_temp_array[idx] = right_hand_msg.motor_state[id].temperature[1]
             time.sleep(0.002)
     
     class _RIS_Mode:
@@ -137,11 +146,13 @@ class Dex3_1_Controller:
         # logger_mp.debug("hand ctrl publish ok.")
     
     def control_process(self, left_hand_array_in, right_hand_array_in, left_hand_state_array, right_hand_state_array,
-                              dual_hand_data_lock = None, dual_hand_state_array_out = None, dual_hand_action_array_out = None, xr_motion_data_ready_in = None, close_hands_in = None):
+                              dual_hand_data_lock = None, dual_hand_state_array_out = None, dual_hand_action_array_out = None, xr_motion_data_ready_in = None, close_hands_in = None,
+                              closure_in = None, left_hand_temp_array = None, right_hand_temp_array = None):
         self.running = True
 
-        left_q_target  = np.full(Dex3_Num_Motors, 0)
-        right_q_target = np.full(Dex3_Num_Motors, 0)
+        # Start closed so the fingers do not swing open into the thighs before teleoperation begins
+        left_q_target  = DEX3_CLOSED_LEFT_Q.copy()
+        right_q_target = DEX3_CLOSED_RIGHT_Q.copy()
 
         q = 0.0
         dq = 0.0
@@ -190,17 +201,27 @@ class Dex3_1_Controller:
                 # Read left and right q_state from shared arrays
                 state_data = np.concatenate((np.array(left_hand_state_array[:]), np.array(right_hand_state_array[:])))
 
-                if xr_motion_data_ready:
+                if closure_in is not None:
+                    with closure_in.get_lock():
+                        left_closure, right_closure = closure_in[:]
+                    if close_hands_in is not None and close_hands_in.value:
+                        left_closure = right_closure = 1.0
+                    left_q_target  = dex3_closure_to_q(left_closure, DEX3_CLOSED_LEFT_Q)
+                    right_q_target = dex3_closure_to_q(right_closure, DEX3_CLOSED_RIGHT_Q)
+                    left_q_target  = dex3_limit_effort(left_q_target, state_data[:Dex3_Num_Motors], left_hand_temp_array[:])
+                    right_q_target = dex3_limit_effort(right_q_target, state_data[Dex3_Num_Motors:], right_hand_temp_array[:])
+                elif xr_motion_data_ready:
                     ref_left_value = left_hand_data[self.hand_retargeting.left_indices[1,:]] - left_hand_data[self.hand_retargeting.left_indices[0,:]]
                     ref_right_value = right_hand_data[self.hand_retargeting.right_indices[1,:]] - right_hand_data[self.hand_retargeting.right_indices[0,:]]
 
                     left_q_target  = self.hand_retargeting.left_retargeting.retarget(ref_left_value)[self.hand_retargeting.left_dex_retargeting_to_hardware]
                     right_q_target = self.hand_retargeting.right_retargeting.retarget(ref_right_value)[self.hand_retargeting.right_dex_retargeting_to_hardware]
 
-                left_q_target  = dex3_boost_grip(left_q_target, DEX3_CLOSED_LEFT_Q)
-                right_q_target = dex3_boost_grip(right_q_target, DEX3_CLOSED_RIGHT_Q)
+                if closure_in is None:
+                    left_q_target  = dex3_boost_grip(left_q_target, DEX3_CLOSED_LEFT_Q)
+                    right_q_target = dex3_boost_grip(right_q_target, DEX3_CLOSED_RIGHT_Q)
 
-                if close_hands_in is not None and close_hands_in.value:
+                if closure_in is None and close_hands_in is not None and close_hands_in.value:
                     left_q_target, right_q_target = DEX3_CLOSED_LEFT_Q, DEX3_CLOSED_RIGHT_Q
 
                 # get dual hand action
@@ -234,6 +255,28 @@ def dex3_boost_grip(q_target, closed_q):
     scaled = np.sign(boosted[1:]) * np.minimum(np.abs(boosted[1:]) * DEX3_GRIP_SCALE, np.abs(closed_q[1:]))
     boosted[1:] = np.where(closing, scaled, boosted[1:])
     return boosted
+
+# Effort limiting for closure control. The motors run position control, so torque is roughly kp * (target - measured).
+# Bounding how far the target may lead the measured angle bounds the torque of a finger blocked by an object, which
+# otherwise drives the motor winding into overheating protection and leaves the finger unresponsive.
+# Values assume kp = 3.0, the limit scales inversely with kp to keep the same torque bound.
+DEX3_MAX_POS_ERROR = 0.75        # rad, allowed lead at force limit 3000
+DEX3_FORCE_LIMIT = 1000          # 0 to 3000, scales DEX3_MAX_POS_ERROR
+DEX3_DERATE_START_TEMP = 60      # deg C, winding temperature where the limit starts shrinking
+DEX3_DERATE_END_TEMP = 80        # deg C, winding temperature where the limit reaches DEX3_MIN_DERATE
+DEX3_MIN_DERATE = 0.2            # fraction of the limit that remains at DEX3_DERATE_END_TEMP and above
+
+def dex3_closure_to_q(closure, closed_q):
+    """Joint targets for a closure from 0.0 (fully open) to 1.0 (fully closed)."""
+    return float(np.clip(closure, 0.0, 1.0)) * np.asarray(closed_q, dtype=float)
+
+def dex3_limit_effort(q_target, q_measured, winding_temps, force_limit = DEX3_FORCE_LIMIT):
+    """Clamp each target to at most the allowed lead from the measured angle, shrinking as the winding heats up."""
+    heat = np.clip((np.asarray(winding_temps, dtype=float) - DEX3_DERATE_START_TEMP) / (DEX3_DERATE_END_TEMP - DEX3_DERATE_START_TEMP), 0.0, 1.0)
+    derate = 1.0 - heat * (1.0 - DEX3_MIN_DERATE)
+    limit = DEX3_MAX_POS_ERROR * np.clip(force_limit, 0, 3000) / 3000.0 * derate
+    q_measured = np.asarray(q_measured, dtype=float)
+    return np.clip(q_target, q_measured - limit, q_measured + limit)
 
 class Dex3_1_Left_JointIndex(IntEnum):
     kLeftHandThumb0 = 0

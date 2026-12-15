@@ -15,7 +15,7 @@ sys.path.append(parent_dir)
 
 from unitree_sdk2py.core.channel import ChannelFactoryInitialize # dds 
 from televuer import TeleVuerWrapper
-from teleop.robot_control.robot_arm import G1_29_ArmController, G1_29_Arm_Internal_Dex1_Controller, G1_23_ArmController, H1_2_ArmController, H1_ArmController, H2_ArmController, R1_A5_ArmController, R1_A7_ArmController
+from teleop.robot_control.robot_arm import ctrl_dual_arm_go_zero_via_sides, G1_29_ArmController, G1_29_Arm_Internal_Dex1_Controller, G1_23_ArmController, H1_2_ArmController, H1_ArmController, H2_ArmController, R1_A5_ArmController, R1_A7_ArmController
 from teleop.robot_control.robot_arm_ik import G1_29_ArmIK, G1_23_ArmIK, H1_2_ArmIK, H1_ArmIK, H2_ArmIK, R1_A5_ArmIK, R1_A7_ArmIK
 # Requires teleimager 2.0.x (the teleop/teleimager submodule is pinned to v2.0.8).
 # 2.1.x is not compatible: its TeleImageClient renamed zmq_port to color_port.
@@ -64,6 +64,8 @@ for _joint, _pos in {4: (0.04, 0.03, 0.02), 9: (0.05, 0.035, 0.0), 14: (0.05, 0.
                      19: (0.05, -0.012, 0.0), 24: (0.045, -0.03, 0.0)}.items():
     CLOSED_HAND_POS[_joint] = _pos
 CLOSE_HANDS_SECONDS = 1.5
+CLOSE_HANDS_TIMEOUT_SECONDS = 4.0
+CLOSE_HANDS_TOLERANCE = 0.15 # rad
 
 def on_press(key):
     global STOP, START, RECORD_TOGGLE
@@ -80,12 +82,14 @@ def on_press(key):
         logger_mp.warning(f"[on_press] {key} was pressed, but no action is defined for this key.")
 
 def dex3_left_set_closure(closure):
-    """Placeholder. Set the left dex3 hand closure, 0.0 is fully open and 1.0 is fully closed."""
-    logger_mp.info(f"Setting left dex3 hand closure to {closure}")
+    """Set the left dex3 hand closure, 0.0 is fully open and 1.0 is fully closed."""
+    with dex3_closure.get_lock():
+        dex3_closure[0] = closure
 
 def dex3_right_set_closure(closure):
-    """Placeholder. Set the right dex3 hand closure, 0.0 is fully open and 1.0 is fully closed."""
-    logger_mp.info(f"Setting right dex3 hand closure to {closure}")
+    """Set the right dex3 hand closure, 0.0 is fully open and 1.0 is fully closed."""
+    with dex3_closure.get_lock():
+        dex3_closure[1] = closure
 
 def thumb_pinky_distance(hand_pos):
     """Distance in meters between thumb tip and pinky tip, or None if the hand data is not trustworthy."""
@@ -245,7 +249,7 @@ if __name__ == '__main__':
         if args.ee in ("inspire_ftp", "inspire_dfx") and args.input_mode == "controller":
             raise ValueError(f"{args.ee} does not support controller input mode.")
         elif args.ee == "dex3":
-            from teleop.robot_control.robot_hand_unitree import Dex3_1_Controller
+            from teleop.robot_control.robot_hand_unitree import Dex3_1_Controller, DEX3_CLOSED_LEFT_Q, DEX3_CLOSED_RIGHT_Q
             left_hand_pos_array = Array('d', 75, lock = True)      # [input]
             right_hand_pos_array = Array('d', 75, lock = True)     # [input]
             dual_hand_data_lock = Lock()
@@ -254,9 +258,11 @@ if __name__ == '__main__':
             close_hands = Value('b', False, lock=True)             # [input] command both hands to the closed pose
             # in controller mode there are no hand keypoints to retarget, so the hand process is never marked ready
             hand_data_ready = xr_motion_data_ready if args.input_mode == "hand" else Value('b', False, lock=True)
+            dex3_closure = Array('d', [1.0, 1.0], lock=True)         # [input] desired left, right closure for controller input mode, starts closed
             hand_ctrl = Dex3_1_Controller(left_hand_pos_array, right_hand_pos_array, dual_hand_data_lock, 
                                           dual_hand_state_array, dual_hand_action_array, simulation_mode=args.sim, xr_motion_data_ready_in=hand_data_ready,
-                                          close_hands_in=close_hands)
+                                          close_hands_in=close_hands,
+                                          closure_in=dex3_closure if args.input_mode == "controller" else None)
         elif args.ee == "dex1":
             from teleop.robot_control.robot_hand_unitree import Dex1_1_Gripper_Controller
             left_gripper_value = Value('d', 0.0, lock=True)        # [input]
@@ -321,6 +327,10 @@ if __name__ == '__main__':
                                      frequency = args.frequency, 
                                      rerun_log = not args.headless)
 
+        if args.arm == "G1_29":
+            logger_mp.info("Moving arms to zero pose via the sides...")
+            ctrl_dual_arm_go_zero_via_sides(arm_ctrl)
+
         logger_mp.info("----------------------------------------------------------------")
         logger_mp.info("🟢  Press [r] to start syncing the robot with your movements.")
         if args.record:
@@ -330,8 +340,16 @@ if __name__ == '__main__':
         logger_mp.info("🔴  Press [q] to stop and exit the program.")
         logger_mp.info("⚠️  IMPORTANT: Please keep your distance and stay safe.")
         READY = True                  # now ready to (1) enter START state
+        start_requested = False
         while not START and not STOP: # wait for start or stop signal.
             time.sleep(0.033)
+            # in controller mode, Y + B pressed together starts immediately, without the delay of [r]
+            if args.input_mode == "controller" and not start_requested:
+                ctrl_data = tv_wrapper.get_tele_data()
+                if ctrl_data.left_ctrl_bButton and ctrl_data.right_ctrl_bButton:
+                    start_requested = True
+                    logger_mp.info("Received start signal.")
+                    START = True
             if camera_config['head_camera']['enable_zmq'] and xr_need_local_img:
                 head_img = img_clients['head_camera'].get_frame()
                 if head_img.bgr is not None:
@@ -403,6 +421,8 @@ if __name__ == '__main__':
                 pause_input_active = left_touching and right_touching
             else:
                 pause_input_active = bool(tele_data.left_ctrl_aButton and tele_data.right_ctrl_aButton)
+            # the pause gesture needs a hold, the controller buttons toggle immediately
+            pause_hold_seconds = PAUSE_HOLD_SECONDS if args.input_mode == "hand" else 0.0
             if not pause_input_active:
                 gesture_since = None
                 pause_gesture_armed = True
@@ -411,7 +431,7 @@ if __name__ == '__main__':
             elif pause_gesture_armed:
                 if gesture_since is None:
                     gesture_since = time.time()
-                elif time.time() - gesture_since >= PAUSE_HOLD_SECONDS and (paused or last_open_tele_data is not None):
+                elif time.time() - gesture_since >= pause_hold_seconds and (paused or last_open_tele_data is not None):
                     paused = not paused
                     pause_gesture_armed = False
                     logger_mp.info("⏸️  Teleoperation paused, holding last command." if paused else "▶️  Teleoperation resumed.")
@@ -453,10 +473,6 @@ if __name__ == '__main__':
             
             # high level control
             if args.input_mode == "controller" and args.motion:
-                # quit teleoperate (A + X together is the pause input instead)
-                if tele_data.right_ctrl_aButton and not tele_data.left_ctrl_aButton:
-                    START = False
-                    STOP = True
                 # command robot to enter damping mode. soft emergency stop function
                 if tele_data.left_ctrl_thumbstick and tele_data.right_ctrl_thumbstick:
                     loco_wrapper.Damp()
@@ -651,7 +667,7 @@ if __name__ == '__main__':
         logger_mp.error(traceback.format_exc())
     finally:
         try:
-            if args.ee in ("dex3", "inspire_ftp", "inspire_dfx") and args.input_mode == "hand":
+            if args.ee == "dex3" or (args.ee == "inspire_ftp" or args.ee == "inspire_dfx") and args.input_mode == "hand":
                 logger_mp.info("Closing hands before releasing arm control...")
                 if args.ee == "dex3":
                     close_hands.value = True
@@ -661,7 +677,16 @@ if __name__ == '__main__':
                             hand_pos_array[:] = CLOSED_HAND_POS.flatten()
                     with xr_motion_data_ready.get_lock():
                         xr_motion_data_ready.value = True
-                time.sleep(CLOSE_HANDS_SECONDS)
+                if args.ee == "dex3":
+                    # a finger blocked by an object never reaches the closed pose, so the wait is bounded
+                    closed_q = np.concatenate((DEX3_CLOSED_LEFT_Q, DEX3_CLOSED_RIGHT_Q))
+                    wait_start = time.time()
+                    while time.time() - wait_start < CLOSE_HANDS_TIMEOUT_SECONDS:
+                        if np.max(np.abs(np.array(dual_hand_state_array[:]) - closed_q)) < CLOSE_HANDS_TOLERANCE:
+                            break
+                        time.sleep(0.05)
+                else:
+                    time.sleep(CLOSE_HANDS_SECONDS)
         except Exception as e:
             logger_mp.error(f"Failed to close hands: {e}")
 
