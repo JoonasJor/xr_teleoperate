@@ -76,6 +76,15 @@ class DataBuffer:
         with self.lock:
             self.data = data
 
+# Fixed waist hold pose and gains for G1_29, (yaw, roll, pitch) in rad.
+G1_29_WAIST_TARGET_Q = {
+    "kWaistYaw": 0.0,
+    "kWaistRoll": 0.0,
+    "kWaistPitch": 0.0,
+}
+G1_29_WAIST_KP = 400.0
+G1_29_WAIST_KD = 5.0
+
 class G1_29_ArmController:
     def __init__(self, motion_mode = False, simulation_mode = False):
         logger_mp.info("Initialize G1_29_ArmController...")
@@ -142,13 +151,16 @@ class G1_29_ArmController:
                     self.msg.motor_cmd[id].kp = self.kp_low
                     self.msg.motor_cmd[id].kd = self.kd_low
             else:
-                if self._Is_weak_motor(id):
+                if id.name in G1_29_WAIST_TARGET_Q:
+                    self.msg.motor_cmd[id].kp = G1_29_WAIST_KP
+                    self.msg.motor_cmd[id].kd = G1_29_WAIST_KD
+                elif self._Is_weak_motor(id):
                     self.msg.motor_cmd[id].kp = self.kp_low
                     self.msg.motor_cmd[id].kd = self.kd_low
                 else:
                     self.msg.motor_cmd[id].kp = self.kp_high
                     self.msg.motor_cmd[id].kd = self.kd_high
-            self.msg.motor_cmd[id].q  = self.all_motor_q[id]
+            self.msg.motor_cmd[id].q  = G1_29_WAIST_TARGET_Q.get(id.name, self.all_motor_q[id])
         logger_mp.info("Lock OK!")
 
         # Hold the current arm pose until the first target arrives, otherwise the arms are driven to zero immediately.

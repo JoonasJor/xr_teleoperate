@@ -479,9 +479,9 @@ if __name__ == '__main__':
                 # control, scale velocity and apply deadzone
                 lx, ly, rx = (tele_data.left_ctrl_thumbstickValue[1], tele_data.left_ctrl_thumbstickValue[0],
                               tele_data.right_ctrl_thumbstickValue[0])
-                vx   = -lx * 0.45 if abs(lx) > 0.5 else 0.0
-                vy   = -ly * 0.45 if abs(ly) > 0.5 else 0.0
-                vyaw = -rx * 0.65 if abs(rx) > 0.5 else 0.0
+                vx   = -lx * 0.30 if abs(lx) > 0.4 else 0.0
+                vy   = -ly * 0.30 if abs(ly) > 0.4 else 0.0
+                vyaw = -rx * 0.65 if abs(rx) > 0.4 else 0.0
                 loco_wrapper.Move(vx, vy, vyaw, duration=1.0 / args.frequency * 4)
 
             # get current robot state data.
