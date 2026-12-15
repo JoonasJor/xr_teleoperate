@@ -79,6 +79,14 @@ def on_press(key):
     else:
         logger_mp.warning(f"[on_press] {key} was pressed, but no action is defined for this key.")
 
+def dex3_left_set_closure(closure):
+    """Placeholder. Set the left dex3 hand closure, 0.0 is fully open and 1.0 is fully closed."""
+    logger_mp.info(f"Setting left dex3 hand closure to {closure}")
+
+def dex3_right_set_closure(closure):
+    """Placeholder. Set the right dex3 hand closure, 0.0 is fully open and 1.0 is fully closed."""
+    logger_mp.info(f"Setting right dex3 hand closure to {closure}")
+
 def thumb_pinky_distance(hand_pos):
     """Distance in meters between thumb tip and pinky tip, or None if the hand data is not trustworthy."""
     pos = np.asarray(hand_pos) if hand_pos is not None else None
@@ -234,7 +242,7 @@ if __name__ == '__main__':
             arm_ctrl = R1_A7_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
 
         # end-effector
-        if args.ee in ("dex3", "inspire_ftp", "inspire_dfx") and args.input_mode == "controller":
+        if args.ee in ("inspire_ftp", "inspire_dfx") and args.input_mode == "controller":
             raise ValueError(f"{args.ee} does not support controller input mode.")
         elif args.ee == "dex3":
             from teleop.robot_control.robot_hand_unitree import Dex3_1_Controller
@@ -244,8 +252,10 @@ if __name__ == '__main__':
             dual_hand_state_array = Array('d', 14, lock = False)   # [output] current left, right hand state(14) data.
             dual_hand_action_array = Array('d', 14, lock = False)  # [output] current left, right hand action(14) data.
             close_hands = Value('b', False, lock=True)             # [input] command both hands to the closed pose
+            # in controller mode there are no hand keypoints to retarget, so the hand process is never marked ready
+            hand_data_ready = xr_motion_data_ready if args.input_mode == "hand" else Value('b', False, lock=True)
             hand_ctrl = Dex3_1_Controller(left_hand_pos_array, right_hand_pos_array, dual_hand_data_lock, 
-                                          dual_hand_state_array, dual_hand_action_array, simulation_mode=args.sim, xr_motion_data_ready_in=xr_motion_data_ready,
+                                          dual_hand_state_array, dual_hand_action_array, simulation_mode=args.sim, xr_motion_data_ready_in=hand_data_ready,
                                           close_hands_in=close_hands)
         elif args.ee == "dex1":
             from teleop.robot_control.robot_hand_unitree import Dex1_1_Gripper_Controller
@@ -333,7 +343,7 @@ if __name__ == '__main__':
         left_wrist_img = None
         right_wrist_img = None
 
-        # pause toggle via pause gesture. While paused, the last command is held.
+        # pause toggle via pause gesture (hand mode) or A + X buttons (controller mode). While paused, the last command is held.
         paused = False
         left_touching = right_touching = False
         gesture_since = None
@@ -389,22 +399,25 @@ if __name__ == '__main__':
                     last_gesture_log = time.time()
                     fmt = lambda d: "n/a" if d is None else f"{d * 100:.1f}cm"
                     logger_mp.info(f"[pause gesture] thumb-pinky distance L={fmt(left_d)} R={fmt(right_d)}")
-                both_touching = left_touching and right_touching
-                if not both_touching:
-                    gesture_since = None
-                    pause_gesture_armed = True
-                    if not paused:
-                        last_open_tele_data = tele_data
-                elif pause_gesture_armed:
-                    if gesture_since is None:
-                        gesture_since = time.time()
-                    elif time.time() - gesture_since >= PAUSE_HOLD_SECONDS and (paused or last_open_tele_data is not None):
-                        paused = not paused
-                        pause_gesture_armed = False
-                        logger_mp.info("⏸️  Teleoperation paused, holding last command." if paused else "▶️  Teleoperation resumed.")
-                # while paused, keep commanding the last data from before the gesture
-                if paused:
-                    tele_data = last_open_tele_data
+            if args.input_mode == "hand":
+                pause_input_active = left_touching and right_touching
+            else:
+                pause_input_active = bool(tele_data.left_ctrl_aButton and tele_data.right_ctrl_aButton)
+            if not pause_input_active:
+                gesture_since = None
+                pause_gesture_armed = True
+                if not paused:
+                    last_open_tele_data = tele_data
+            elif pause_gesture_armed:
+                if gesture_since is None:
+                    gesture_since = time.time()
+                elif time.time() - gesture_since >= PAUSE_HOLD_SECONDS and (paused or last_open_tele_data is not None):
+                    paused = not paused
+                    pause_gesture_armed = False
+                    logger_mp.info("⏸️  Teleoperation paused, holding last command." if paused else "▶️  Teleoperation resumed.")
+            # while paused, keep commanding the last data from before the pause input
+            if paused:
+                tele_data = last_open_tele_data
             if args.ee in ("dex3", "inspire_ftp", "inspire_dfx", "brainco")  and args.input_mode == "hand":
                 with left_hand_pos_array.get_lock():
                     left_hand_pos_array[:] = tele_data.left_hand_pos.flatten()
@@ -419,6 +432,10 @@ if __name__ == '__main__':
                     right_gripper_trigger_in.value = tele_data.right_ctrl_triggerValue
                 with right_gripper_squeeze_in.get_lock():
                     right_gripper_squeeze_in.value = tele_data.right_ctrl_squeezeValue
+            elif args.ee == "dex3" and args.input_mode == "controller":
+                # grip analog value is 0.0 (released) to 1.0 (fully pressed)
+                dex3_left_set_closure(tele_data.left_ctrl_squeezeValue)
+                dex3_right_set_closure(tele_data.right_ctrl_squeezeValue)
             elif args.ee in ("dex1", "dex1_internal") and args.input_mode == "controller":
                 with left_gripper_value.get_lock():
                     left_gripper_value.value = tele_data.left_ctrl_triggerValue
@@ -436,8 +453,8 @@ if __name__ == '__main__':
             
             # high level control
             if args.input_mode == "controller" and args.motion:
-                # quit teleoperate
-                if tele_data.right_ctrl_aButton:
+                # quit teleoperate (A + X together is the pause input instead)
+                if tele_data.right_ctrl_aButton and not tele_data.left_ctrl_aButton:
                     START = False
                     STOP = True
                 # command robot to enter damping mode. soft emergency stop function

@@ -7,7 +7,7 @@ CONDA_SH="/home/unitree/miniconda3/etc/profile.d/conda.sh"
 export OMP_NUM_THREADS=1
 
 DEFAULT_ARGS=(
-	--input-mode=hand
+	--input-mode=controller
 	--arm=G1_29
 	--ee=dex3
 	--network-interface=enP8p1s0
